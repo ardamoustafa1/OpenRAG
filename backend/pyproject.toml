@@ -16,7 +16,7 @@ dependencies = [
     # Task queue
     "celery>=5.4.0",
     "redis>=5.0.6",
-    "asgiref>=3.8.1",
+    "asgiref>=3.11.1",
     # Vector & storage
     "qdrant-client>=1.9.1",
     "tiktoken>=0.7.0",
