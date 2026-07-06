@@ -60,7 +60,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "ruff>=0.4.9",
+    "ruff>=0.15.20",
     "pytest>=8.2.2",
     "pytest-asyncio>=0.23.7",
     "pytest-cov>=5.0.0",
