@@ -24,7 +24,7 @@ dependencies = [
     "rank_bm25>=0.2.2",
     "minio>=7.2.7",
     # LLM
-    "litellm[proxy]>=1.40.0",
+    "litellm[proxy]>=1.91.0",
     # Observability & Reliability
     "opentelemetry-api>=1.24.0",
     "opentelemetry-sdk>=1.24.0",
