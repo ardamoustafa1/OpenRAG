@@ -164,7 +164,7 @@ class EmailService:
           <div style="max-width: 560px; margin: 0 auto; background: white; border-radius: 12px; padding: 40px;">
             <h1 style="color: #0f172a;">Welcome to OpenRAG, {username}! 👋</h1>
             <p style="color: #64748b;">Your enterprise AI workspace is ready. Everything stays within your infrastructure — zero telemetry, absolute privacy.</p>
-            <a href="{getattr(settings, 'FRONTEND_URL', 'http://localhost:3000')}/chat" style="display: inline-block; background: #0f172a; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 500; margin: 24px 0;">
+            <a href="{getattr(settings, "FRONTEND_URL", "http://localhost:3000")}/chat" style="display: inline-block; background: #0f172a; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 500; margin: 24px 0;">
               Open Workspace →
             </a>
             <p style="color: #94a3b8; font-size: 12px;">OpenRAG &mdash; Enterprise AI Platform</p>

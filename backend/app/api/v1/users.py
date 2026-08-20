@@ -11,6 +11,7 @@ from app.core.security import create_access_token, get_password_hash
 from app.models.tenant import Tenant
 from app.models.user import User
 from app.schemas.users import UserCreate, UserResponse
+from app.services.quota_manager import quota_manager
 
 router = APIRouter(prefix="/users", tags=["Users"])
 
@@ -42,6 +43,9 @@ async def create_user(
     if existing:
         raise HTTPException(status_code=400, detail="User already exists")
 
+    # Enforce the tenant's seat quota before creating the account
+    await quota_manager.check_quota(str(tenant.id), "users")
+
     new_user = User(
         tenant_id=tenant.id,
         email=user_in.email,
@@ -54,6 +58,8 @@ async def create_user(
     db.add(new_user)
     await db.commit()
     await db.refresh(new_user)
+
+    await quota_manager.record_usage(str(tenant.id), "users", 1, enforce=False)
     return new_user
 
 

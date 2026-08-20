@@ -1,16 +1,150 @@
 # ============================================================
-# One-Click Deploy Override
-# Use this file to run the pre-built GHCR images instead of 
-# building them locally from source.
+# Production / One-Click Deploy Override
+#
+# Layers on top of docker-compose.yml to turn the developer stack into a
+# deployable one:
+#   * pre-built GHCR images instead of local builds
+#   * no source bind-mounts, no --reload, ENVIRONMENT=production
+#   * data-plane ports bound to 127.0.0.1 only (never 0.0.0.0)
+#
 # Usage:
-#   docker-compose -f docker-compose.yml -f docker-compose.deploy.yml up -d
+#   docker compose -f docker-compose.yml -f docker-compose.deploy.yml up -d
+#
+# Image tags: release.yml publishes semver tags (e.g. 1.4.0, 1.4, 1) — there is
+# no floating `latest`, so pin the release you want:
+#   OPENRAG_IMAGE_TAG=1.4.0 docker compose -f ... up -d
+#
+# Image names are lowercase because OCI/GHCR repository names MUST be lowercase;
+# `ghcr.io/ardamoustafa1/OpenRAG-api` is not a pullable reference.
 # ============================================================
 
 services:
+  # ----------------------------------------
+  # Application images
+  # ----------------------------------------
   backend:
-    build: null
-    image: ghcr.io/ardamoustafa1/OpenRAG-api:latest
+    build: !reset null
+    image: ghcr.io/ardamoustafa1/openrag/backend:${OPENRAG_IMAGE_TAG:-latest}
+    # No hot-reload and no source bind-mount in production: --reload runs the
+    # stat-reloader and re-execs workers on file changes, and the bind-mount
+    # would shadow the image's installed application code.
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4
+    volumes: !reset []
+    environment:
+      ENVIRONMENT: production
+      # The backend REJECTS HS256 when ENVIRONMENT=production, and an
+      # asymmetric ALGORITHM without a keypair fails at startup. Both keys are
+      # PEM contents (use \n escapes or a here-doc in your .env).
+      #   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out jwt_private.pem
+      #   openssl rsa -pubout -in jwt_private.pem -out jwt_public.pem
+      ALGORITHM: ${ALGORITHM:-RS256}
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?JWT_PRIVATE_KEY must be set in production (HS256 is rejected)}
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?JWT_PUBLIC_KEY must be set in production (HS256 is rejected)}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set (and must differ from SECRET_KEY)}
+    restart: unless-stopped
 
   frontend:
-    build: null
-    image: ghcr.io/ardamoustafa1/OpenRAG-frontend:latest
+    build: !reset null
+    image: ghcr.io/ardamoustafa1/openrag/frontend:${OPENRAG_IMAGE_TAG:-latest}
+    environment:
+      NODE_ENV: production
+    # Reached through Traefik; do not publish the Next.js port directly.
+    ports: !reset []
+    restart: unless-stopped
+
+  celery_worker:
+    build: !reset null
+    image: ghcr.io/ardamoustafa1/openrag/backend:${OPENRAG_IMAGE_TAG:-latest}
+    volumes: !reset []
+    environment:
+      ENVIRONMENT: production
+      ALGORITHM: ${ALGORITHM:-RS256}
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?JWT_PRIVATE_KEY must be set in production}
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?JWT_PUBLIC_KEY must be set in production}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set}
+    restart: unless-stopped
+
+  celery_beat:
+    build: !reset null
+    image: ghcr.io/ardamoustafa1/openrag/backend:${OPENRAG_IMAGE_TAG:-latest}
+    environment:
+      ENVIRONMENT: production
+      ALGORITHM: ${ALGORITHM:-RS256}
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?JWT_PRIVATE_KEY must be set in production}
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?JWT_PUBLIC_KEY must be set in production}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set}
+    restart: unless-stopped
+
+  flower:
+    build: !reset null
+    image: ghcr.io/ardamoustafa1/openrag/backend:${OPENRAG_IMAGE_TAG:-latest}
+    restart: unless-stopped
+
+  # ----------------------------------------
+  # Data plane — loopback-only port publishing
+  #
+  # The base file publishes these on 0.0.0.0, which on a cloud VM exposes the
+  # database, cache, vector store and object store to the public internet.
+  # Service-to-service traffic goes over the rag_network bridge and needs no
+  # published port at all; these mappings exist only for operator access from
+  # the host (psql, redis-cli, an SSH tunnel).
+  # ----------------------------------------
+  postgres:
+    ports: !override
+      - "127.0.0.1:5432:5432"
+    restart: unless-stopped
+
+  redis:
+    ports: !override
+      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:8001:8001"
+    restart: unless-stopped
+
+  qdrant:
+    ports: !override
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    restart: unless-stopped
+
+  minio:
+    ports: !override
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    restart: unless-stopped
+
+  vault:
+    ports: !override
+      - "127.0.0.1:8200:8200"
+    restart: unless-stopped
+
+  # Traefik keeps :80 public (that is the point of it) but the dashboard
+  # entrypoint must not be.
+  traefik:
+    ports: !override
+      - "80:80"
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
+  ollama:
+    restart: unless-stopped
+
+  litellm:
+    restart: unless-stopped
+
+  langfuse:
+    restart: unless-stopped
+
+  langfuse_postgres:
+    restart: unless-stopped
+
+  prometheus:
+    restart: unless-stopped
+
+  grafana:
+    restart: unless-stopped
+
+  loki:
+    restart: unless-stopped
+
+  promtail:
+    restart: unless-stopped

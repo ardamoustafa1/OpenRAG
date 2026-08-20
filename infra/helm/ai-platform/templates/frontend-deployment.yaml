@@ -28,7 +28,7 @@ spec:
               protocol: TCP
           envFrom:
             - configMapRef:
-                name: {{ include "ai-platform.fullname" . }}-config
+                name: {{ include "ai-platform.configMapName" . }}
           resources:
             {{- toYaml .Values.frontend.resources | nindent 12 }}
 {{- end }}

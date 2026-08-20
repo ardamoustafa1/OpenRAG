@@ -5,6 +5,7 @@ import structlog
 from fastapi import HTTPException
 from redis.asyncio import Redis
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.db import async_session_factory
@@ -33,37 +34,48 @@ class QuotaManager:
             settings.REDIS_URL, decode_responses=True
         )
 
-    async def _get_plan_limits(self, tenant_id: str) -> dict[str, Any]:
+    async def _get_plan_limits(
+        self, tenant_id: str, db: AsyncSession | None = None
+    ) -> dict[str, Any]:
         """Fetch the tenant's current billing plan limits."""
-        async with async_session_factory() as db:
-            try:
-                tid_val = uuid.UUID(tenant_id)
-            except ValueError:
-                return {"tokens": 500_000, "documents": 100, "users": 3}
+        try:
+            tid_val = uuid.UUID(tenant_id)
+        except ValueError:
+            return {"tokens": 500_000, "documents": 100, "users": 3}
 
-            stmt = (
-                select(BillingPlan)
-                .join(TenantSubscription, TenantSubscription.plan_id == BillingPlan.id)
-                .where(
-                    TenantSubscription.tenant_id == tid_val,
-                    TenantSubscription.status == "active",
-                )
+        stmt = (
+            select(BillingPlan)
+            .join(TenantSubscription, TenantSubscription.plan_id == BillingPlan.id)
+            .where(
+                TenantSubscription.tenant_id == tid_val,
+                TenantSubscription.status == "active",
             )
+        )
+        if db is None:
+            async with async_session_factory() as owned_db:
+                plan = (await owned_db.execute(stmt)).scalars().first()
+        else:
             plan = (await db.execute(stmt)).scalars().first()
-            if not plan:
-                # Default limits if no plan found (Free Tier fallback)
-                return {"tokens": 500_000, "documents": 100, "users": 3}
-            return {
-                "tokens": plan.max_tokens_per_month,
-                "documents": plan.max_documents,
-                "users": plan.max_users,
-            }
 
-    async def check_quota(self, tenant_id: str, resource_type: str) -> QuotaStatus:
+        if not plan:
+            # Default limits if no plan found (Free Tier fallback)
+            return {"tokens": 500_000, "documents": 100, "users": 3}
+        return {
+            "tokens": plan.max_tokens_per_month,
+            "documents": plan.max_documents,
+            "users": plan.max_users,
+        }
+
+    async def check_quota(
+        self,
+        tenant_id: str,
+        resource_type: str,
+        db: AsyncSession | None = None,
+    ) -> QuotaStatus:
         """
         Check if a resource (tokens, documents, users) exceeds the limit.
         """
-        limits = await self._get_plan_limits(tenant_id)
+        limits = await self._get_plan_limits(tenant_id, db=db)
         limit = limits.get(resource_type, 0)
 
         # Unlimited
@@ -92,15 +104,32 @@ class QuotaManager:
         return status
 
     async def record_usage(
-        self, tenant_id: str, resource_type: str, amount: int = 1
+        self,
+        tenant_id: str,
+        resource_type: str,
+        amount: int = 1,
+        enforce: bool = True,
+        db: AsyncSession | None = None,
     ) -> None:
         """
         Atomically increment the usage counter in Redis.
+
+        `enforce` gates whether this raises HTTPException(429) when the
+        tenant is already over their limit. Callers that already gated the
+        action with an explicit `check_quota()` before doing the real work
+        (upload, generation, ...) should pass `enforce=False` here — the
+        resource has already been created/consumed at this point, so this
+        call is bookkeeping, not a place to reject the request.
         """
         cache_key = f"tenant:{tenant_id}:usage:{resource_type}"
 
-        # Check quota before incrementing
-        status = await self.check_quota(tenant_id, resource_type)
+        if enforce:
+            status = await self.check_quota(tenant_id, resource_type, db=db)
+        else:
+            limits = await self._get_plan_limits(tenant_id, db=db)
+            limit = limits.get(resource_type, 0)
+            used_raw = await self.redis.get(cache_key)
+            status = QuotaStatus(int(used_raw) if used_raw else 0, limit)
 
         new_val = await self.redis.incrby(cache_key, amount)
 
@@ -117,6 +146,20 @@ class QuotaManager:
             from app.workers.scheduled_tasks import trigger_quota_warning
 
             trigger_quota_warning.delay(tenant_id, resource_type, 95)
+
+    async def release_usage(
+        self, tenant_id: str, resource_type: str, amount: int = 1
+    ) -> None:
+        """
+        Decrement a usage counter (e.g. when a document is deleted), floored
+        at zero. Deliberately skips the check_quota gate that record_usage
+        applies — a tenant already over their limit must still be able to
+        free up quota by deleting resources.
+        """
+        cache_key = f"tenant:{tenant_id}:usage:{resource_type}"
+        new_val = await self.redis.decrby(cache_key, amount)
+        if new_val < 0:
+            await self.redis.set(cache_key, 0)
 
     async def reset_monthly_quotas(self, tenant_id: str) -> None:
         """

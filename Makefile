@@ -1,4 +1,4 @@
-.PHONY: help up down logs build migrate lint format test-unit test-integration test-e2e test-load test-rag test-all clean
+.PHONY: help up up-vault vault-seed down logs build sbom migrate lint format test-unit test-integration test-e2e test-load test-rag test-all clean
 
 # Default target
 help: ## Show this help message
@@ -16,6 +16,14 @@ up: ## Start all services (dev mode with hot-reload)
 
 up-gpu: ## Start all services including GPU/vLLM profile
 	docker compose --profile gpu up -d
+
+up-vault: ## Start all services including HashiCorp Vault (dev mode secrets store)
+	docker compose --profile vault up -d
+	@echo "✅ Vault started at http://localhost:8200 (dev root token: \$${VAULT_DEV_ROOT_TOKEN:-dev-only-root-token})"
+	@echo "   Seed secrets with: ./infra/vault/seed-secrets.sh — see infra/vault/README.md"
+
+vault-seed: ## Seed backend secrets into Vault (usage: make vault-seed SECRET_KEY=...)
+	VAULT_ADDR=$${VAULT_ADDR:-http://localhost:8200} VAULT_TOKEN=$${VAULT_TOKEN:?Set VAULT_TOKEN} ./infra/vault/seed-secrets.sh
 
 down: ## Stop all services
 	docker compose down
@@ -62,6 +70,14 @@ build-backend: ## Build backend Docker image only
 
 build-frontend: ## Build frontend Docker image only
 	docker build -t OpenRAG-frontend:dev ./frontend
+
+# ─── Supply Chain ─────────────────────────────────────────────────────────────
+
+sbom: build-backend build-frontend ## Generate local SBOMs for the dev images (requires syft)
+	@command -v syft >/dev/null 2>&1 || { echo "syft not found — install from https://github.com/anchore/syft"; exit 1; }
+	syft OpenRAG-backend:dev -o cyclonedx-json > sbom-backend.cdx.json
+	syft OpenRAG-frontend:dev -o cyclonedx-json > sbom-frontend.cdx.json
+	@echo "✅ Wrote sbom-backend.cdx.json and sbom-frontend.cdx.json"
 
 # ─── Linting ──────────────────────────────────────────────────────────────────
 

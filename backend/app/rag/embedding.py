@@ -32,7 +32,11 @@ class EmbeddingService:
 
         for i in range(0, len(chunks), self.batch_size):
             batch = chunks[i : i + self.batch_size]
-            texts = [chunk["text"] for chunk in batch]
+            # Embed the contextualized text (situating prefix + original) when
+            # Contextual Retrieval populated it; otherwise the raw chunk text.
+            texts = [
+                chunk.get("contextualized_text") or chunk["text"] for chunk in batch
+            ]
 
             try:
                 # Call LiteLLM proxy

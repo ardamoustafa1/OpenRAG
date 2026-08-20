@@ -109,6 +109,33 @@ services:
       retries: 5
 
   # ----------------------------------------
+  # HashiCorp Vault (dev-mode secrets store)
+  # ----------------------------------------
+  # NOT started by `docker compose up` by default. Start it explicitly with
+  # `make up-vault`, then seed secrets and point the backend at it — see
+  # infra/vault/README.md. Dev mode auto-unseals with a fixed root token
+  # (fine for local evaluation; production deployments must run Vault
+  # properly initialized/unsealed/HA outside this compose file).
+  vault:
+    profiles:
+      - vault
+    image: hashicorp/vault:1.17
+    cap_add:
+      - IPC_LOCK
+    environment:
+      - VAULT_DEV_ROOT_TOKEN_ID=${VAULT_DEV_ROOT_TOKEN:-dev-only-root-token}
+      - VAULT_DEV_LISTEN_ADDRESS=0.0.0.0:8200
+    ports:
+      - "8200:8200"
+    networks:
+      - rag_network
+    healthcheck:
+      test: ["CMD", "vault", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ----------------------------------------
   # Local LLM Engine (Ollama)
   # ----------------------------------------
   ollama:
@@ -148,6 +175,47 @@ services:
       retries: 5
 
   # ----------------------------------------
+  # Metrics Exporters
+  # Each of these backs a scrape job in infra/prometheus/prometheus.yml —
+  # do not remove one without removing its job, or Prometheus will report a
+  # permanently down target.
+  # ----------------------------------------
+  redis_exporter:
+    image: oliver006/redis_exporter:v1.62.0
+    environment:
+      - REDIS_ADDR=redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - rag_network
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9121/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  postgres_exporter:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    environment:
+      - DATA_SOURCE_NAME=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?error POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-rag_db}?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - rag_network
+
+  node_exporter:
+    image: prom/node-exporter:v1.8.2
+    command:
+      - "--path.rootfs=/host"
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+    networks:
+      - rag_network
+
+  # ----------------------------------------
   # Observability (Grafana)
   # ----------------------------------------
   grafana:
@@ -155,6 +223,9 @@ services:
     environment:
       - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD must be set}
+      # Consumed by the Langfuse DB datasource via $$__env{LANGFUSE_DB_PASSWORD}
+      # in infra/grafana/provisioning/datasources/datasources.yml
+      - LANGFUSE_DB_PASSWORD=${LANGFUSE_DB_PASSWORD:?error LANGFUSE_DB_PASSWORD must be set}
     volumes:
       - grafana_data:/var/lib/grafana
       - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
@@ -268,7 +339,17 @@ services:
       - OLLAMA_BASE_URL=http://ollama:11434
       - LITELLM_BASE_URL=http://litellm:4000
       - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set (openssl rand -hex 32, different from SECRET_KEY)}
       - CORS_ALLOW_ORIGINS=["http://localhost:3000","http://localhost:3001"]
+      # Secrets management: defaults to reading secrets from this environment
+      # block. Set SECRETS_PROVIDER=vault (and run `make up-vault`) to source
+      # SECRET_KEY/DATABASE_URL/etc from HashiCorp Vault instead — see
+      # infra/vault/README.md.
+      - SECRETS_PROVIDER=${SECRETS_PROVIDER:-env}
+      - VAULT_ADDR=${VAULT_ADDR:-http://vault:8200}
+      - VAULT_TOKEN=${VAULT_TOKEN:-}
+      - VAULT_KV_MOUNT=${VAULT_KV_MOUNT:-secret}
+      - VAULT_SECRET_PATH=${VAULT_SECRET_PATH:-openrag/backend}
     depends_on:
       postgres:
         condition: service_healthy
@@ -328,6 +409,7 @@ services:
     environment:
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set (openssl rand -hex 32, different from SECRET_KEY)}
       - REDIS_URL=redis://redis:6379/0
       - OLLAMA_BASE_URL=http://ollama:11434
       - LITELLM_BASE_URL=http://litellm:4000
@@ -346,7 +428,10 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    command: celery -A app.workers.celery_app flower --port=5555 --basic_auth=$${FLOWER_BASIC_AUTH:-admin:admin}
+    # Flower exposes the full Celery task stream (arguments included), so it is
+    # never left on a guessable default credential. Interpolated by Compose,
+    # not by the container shell, so a missing value fails `up` immediately.
+    command: celery -A app.workers.celery_app flower --port=5555 --basic_auth=${FLOWER_BASIC_AUTH:?FLOWER_BASIC_AUTH must be set to user:password}
     environment:
       - REDIS_URL=redis://redis:6379/0
     depends_on:

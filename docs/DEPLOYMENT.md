@@ -46,18 +46,39 @@ backend:
 
 ## 3. Secrets Management
 
-Do **not** commit sensitive keys (e.g., `SECRET_KEY`, `MINIO_SECRET_KEY`) in plain text to your repository. 
+Do **not** commit sensitive keys (e.g., `SECRET_KEY`, `MINIO_SECRET_KEY`) in plain text to your repository.
+
+> **Production requires RS256, not HS256.** `ENVIRONMENT=production` makes the
+> backend refuse to start with `ALGORITHM=HS256` (`backend/app/core/config.py`,
+> `validate_prod_algorithm`). Generate an RSA keypair and set `ALGORITHM=RS256`
+> plus `JWT_PRIVATE_KEY`/`JWT_PUBLIC_KEY` (see `docs/ENV_VARS.md`) *before*
+> deploying — otherwise every backend pod crash-loops on startup:
+> ```bash
+> openssl genrsa -out jwt_private.pem 2048
+> openssl rsa -in jwt_private.pem -pubout -out jwt_public.pem
+> ```
+> Also set `ENCRYPTION_KEY` (must differ from `SECRET_KEY`) — it's required
+> unconditionally, not just in production.
 
 ### Method A: Native Kubernetes Secrets (Simpler)
-Before installing the Helm chart, create a secret manually:
+The Helm chart generates its own Secret named `<release-name>-ai-platform-secrets`
+by default (see `infra/helm/ai-platform/templates/secret.yaml` and
+`_helpers.tpl`'s `ai-platform.fullname`) — for a release installed as
+`helm install openrag ...`, that's `openrag-ai-platform-secrets`. Populate the
+chart's own secret via `values.yaml`/`--set`, or with `kubectl create secret`
+under that exact name if you're pre-creating it:
 
 ```bash
-kubectl create secret generic ai-platform-secret \
+kubectl create secret generic openrag-ai-platform-secrets \
   --from-literal=SECRET_KEY=$(openssl rand -hex 32) \
+  --from-literal=ENCRYPTION_KEY=$(openssl rand -hex 32) \
+  --from-literal=JWT_PRIVATE_KEY="$(cat jwt_private.pem)" \
+  --from-literal=JWT_PUBLIC_KEY="$(cat jwt_public.pem)" \
   --from-literal=POSTGRES_PASSWORD=SuperSecure123 \
   --from-literal=MINIO_SECRET_KEY=MinioAdminKey!
 ```
-Ensure your `values.yaml` points the deployment to read from `ai-platform-secret`.
+Run `helm template . | grep -A2 "kind: Secret"` against your actual release
+name/values to confirm the exact name before creating it by hand.
 
 ### Method B: External Secrets Operator (Enterprise Standard)
 Integrate with AWS Secrets Manager, GCP Secret Manager, or HashiCorp Vault. Create an `ExternalSecret` custom resource:
@@ -73,7 +94,7 @@ spec:
     name: vault-backend
     kind: ClusterSecretStore
   target:
-    name: ai-platform-secret # The secret name the Helm chart expects
+    name: openrag-ai-platform-secrets # <release-name>-ai-platform-secrets
   data:
   - secretKey: SECRET_KEY
     remoteRef:

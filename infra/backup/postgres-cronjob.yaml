@@ -1,36 +1,152 @@
+# Nightly logical backup of the platform database.
+#
+# Names below must match what the Helm chart actually creates:
+#   namespace   ai-platform            (velero-schedule.yaml backs up the same ns)
+#   secret      ai-platform-secrets    ({{ include "ai-platform.secretName" . }},
+#                                       i.e. <release>-<chart>-secrets; with
+#                                       `helm install ai-platform ./ai-platform`
+#                                       the release name absorbs the chart name)
+#   database    ai-platform-postgresql (the bitnami postgresql subchart Service)
+# If you install under a different release name, update all three.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: postgres-backup
-  namespace: rag-platform
+  namespace: ai-platform
+  labels:
+    app.kubernetes.io/name: postgres-backup
+    app.kubernetes.io/component: backup
 spec:
-  schedule: "0 2 * * *" # Run at 2:00 AM every day
+  schedule: "0 2 * * *" # 02:00 every day
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  startingDeadlineSeconds: 3600
   jobTemplate:
     spec:
+      backoffLimit: 2
       template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: postgres-backup
+            app.kubernetes.io/component: backup
         spec:
-          containers:
-          - name: pg-dump
-            image: postgres:16-alpine
-            command:
-            - /bin/sh
-            - -c
-            - |
-              TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-              pg_dump -h postgres -U postgres -d rag_db -F c -f /backup/db_$TIMESTAMP.dump
-              # Here you would typically add an AWS CLI command to sync /backup to S3/MinIO
-              # e.g., aws s3 cp /backup/db_$TIMESTAMP.dump s3://db-backups/
-            env:
-            - name: PGPASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: OpenRAG-api-secrets
-                  key: POSTGRES_PASSWORD
-            volumeMounts:
-            - name: backup-volume
-              mountPath: /backup
           restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            fsGroup: 65534
+          containers:
+            - name: pg-dump
+              # Bitnami image ships both the postgresql client tools and the
+              # MinIO client (mc), so dump + upload happen in one container.
+              image: bitnami/postgresql:16
+              command:
+                - /bin/bash
+                - -c
+                - |
+                  set -euo pipefail
+
+                  TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+                  DUMP="/backup/db_${TIMESTAMP}.dump"
+
+                  echo "==> Dumping ${PGDATABASE} from ${PGHOST}"
+                  pg_dump \
+                    --host="${PGHOST}" \
+                    --port="${PGPORT}" \
+                    --username="${PGUSER}" \
+                    --dbname="${PGDATABASE}" \
+                    --format=custom \
+                    --compress=9 \
+                    --no-owner \
+                    --file="${DUMP}"
+
+                  echo "==> Dump written: $(du -h "${DUMP}" | cut -f1)"
+
+                  # Integrity gate: never upload (or keep) a dump that pg_restore
+                  # cannot even read the table of contents of.
+                  pg_restore --list "${DUMP}" > /dev/null
+                  echo "==> Dump verified readable by pg_restore"
+
+                  echo "==> Uploading to ${BACKUP_S3_ALIAS}/${BACKUP_S3_BUCKET}"
+                  mc alias set "${BACKUP_S3_ALIAS}" \
+                    "${BACKUP_S3_ENDPOINT}" \
+                    "${BACKUP_S3_ACCESS_KEY}" \
+                    "${BACKUP_S3_SECRET_KEY}"
+
+                  # Create the bucket on first run; ignore "already exists".
+                  mc mb --ignore-existing "${BACKUP_S3_ALIAS}/${BACKUP_S3_BUCKET}"
+
+                  # Mirror the staging dir so a run that failed mid-upload
+                  # yesterday is repaired today. --remove is deliberately NOT
+                  # passed: the local dir is pruned aggressively below, and the
+                  # bucket is what holds the long retention window.
+                  mc mirror --overwrite \
+                    /backup/ \
+                    "${BACKUP_S3_ALIAS}/${BACKUP_S3_BUCKET}/postgres/"
+
+                  echo "==> Applying ${BACKUP_RETENTION_DAYS}d retention in the bucket"
+                  mc ilm rule add \
+                    --expire-days "${BACKUP_RETENTION_DAYS}" \
+                    "${BACKUP_S3_ALIAS}/${BACKUP_S3_BUCKET}" 2>/dev/null \
+                    || echo "    (lifecycle rule already present or unsupported by this backend)"
+
+                  echo "==> Pruning local staging copies older than ${BACKUP_LOCAL_RETENTION_DAYS}d"
+                  find /backup -name 'db_*.dump' -type f \
+                    -mtime "+${BACKUP_LOCAL_RETENTION_DAYS}" -delete
+
+                  echo "==> Backup complete: ${DUMP}"
+              env:
+                - name: PGHOST
+                  value: "ai-platform-postgresql"
+                - name: PGPORT
+                  value: "5432"
+                - name: PGUSER
+                  valueFrom:
+                    secretKeyRef:
+                      name: ai-platform-secrets
+                      key: POSTGRES_USER
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: ai-platform-secrets
+                      key: POSTGRES_PASSWORD
+                - name: PGDATABASE
+                  value: "ai_platform"
+                # Object storage target. Defaults point at the in-cluster MinIO
+                # deployed by the chart; override endpoint/keys to ship backups
+                # to AWS S3 or any other S3-compatible bucket instead.
+                - name: BACKUP_S3_ALIAS
+                  value: "backupstore"
+                - name: BACKUP_S3_ENDPOINT
+                  value: "http://ai-platform-minio:9000"
+                - name: BACKUP_S3_BUCKET
+                  value: "db-backups"
+                - name: BACKUP_S3_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: ai-platform-secrets
+                      key: MINIO_ACCESS_KEY
+                - name: BACKUP_S3_SECRET_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: ai-platform-secrets
+                      key: MINIO_SECRET_KEY
+                - name: BACKUP_RETENTION_DAYS
+                  value: "30"
+                - name: BACKUP_LOCAL_RETENTION_DAYS
+                  value: "3"
+              resources:
+                requests:
+                  cpu: "200m"
+                  memory: "256Mi"
+                limits:
+                  cpu: "2"
+                  memory: "2Gi"
+              volumeMounts:
+                - name: backup-volume
+                  mountPath: /backup
           volumes:
-          - name: backup-volume
-            persistentVolumeClaim:
-              claimName: backup-pvc
+            - name: backup-volume
+              persistentVolumeClaim:
+                claimName: backup-pvc

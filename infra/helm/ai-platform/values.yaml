@@ -1,3 +1,11 @@
+# Overrides for the generated resource names (see templates/_helpers.tpl).
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: false
+  name: ""
+
 global:
   imageRegistry: "ghcr.io/ardamoustafa1"
   storageClass: "standard" # Overridden in on-premise environments
@@ -33,6 +41,7 @@ backend:
     minReplicas: 2
     maxReplicas: 10
     targetCPUUtilizationPercentage: 80
+    targetMemoryUtilizationPercentage: 80
   affinity:
     podAntiAffinity:
       preferredDuringSchedulingIgnoredDuringExecution:
@@ -40,10 +49,10 @@ backend:
         podAffinityTerm:
           labelSelector:
             matchExpressions:
-            - key: app.kubernetes.io/name
+            - key: app.kubernetes.io/component
               operator: In
               values:
-              - ai-backend
+              - backend
           topologyKey: kubernetes.io/hostname
   topologySpreadConstraints:
     - maxSkew: 1
@@ -51,7 +60,7 @@ backend:
       whenUnsatisfiable: ScheduleAnyway
       labelSelector:
         matchLabels:
-          app.kubernetes.io/name: ai-backend
+          app.kubernetes.io/component: backend
 
 frontend:
   enabled: true
@@ -107,6 +116,17 @@ ollama:
 
 vllm:
   enabled: true
+  image:
+    repository: "vllm/vllm-openai"
+    tag: "v0.5.4"
+  # PVC backing the HuggingFace weight cache (templates/vllm-pvc.yaml).
+  persistence:
+    enabled: true
+    size: "200Gi"
+    accessModes:
+      - ReadWriteOnce
+    storageClass: ""   # falls back to global.storageClass
+    keepOnDelete: true
   model: "Qwen/Qwen2.5-72B-Instruct-AWQ"
   quantization: "awq"
   tensorParallelSize: 2
@@ -125,6 +145,10 @@ postgresql:
   auth:
     username: "platform_user"
     database: "ai_platform"
+    # REQUIRED. There is deliberately no default: the chart fails to render
+    # rather than shipping a guessable database password.
+    #   helm install ... --set postgresql.auth.password="$(openssl rand -hex 24)"
+    password: ""
   primary:
     persistence:
       enabled: true
@@ -162,6 +186,8 @@ minio:
   mode: "standalone" # distributed requires RWX PVCs
   auth:
     rootUser: "admin"
+    # REQUIRED when minio.enabled=true — no default on purpose.
+    rootPassword: ""
   persistence:
     enabled: true
     size: "500Gi"
@@ -180,6 +206,35 @@ ingress:
     backend: "api.platform.example.com"
     frontend: "platform.example.com"
     tenantWildcard: "*.platform.example.com"
+
+# Credentials injected into the backend/worker Secret (templates/secret.yaml).
+# Leave SECRET_KEY / ENCRYPTION_KEY empty to have the chart generate them once
+# and then preserve them across upgrades via a cluster lookup.
+secrets:
+  secretKey: ""
+  encryptionKey: ""
+  # Only used when postgresql.enabled=false (external database).
+  databaseUrl: ""
+  # The backend REJECTS HS256 when ENVIRONMENT=production (which the ConfigMap
+  # sets), so a production install MUST supply an RSA keypair here.
+  #   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out jwt_private.pem
+  #   openssl rsa -pubout -in jwt_private.pem -out jwt_public.pem
+  jwtAlgorithm: "RS256"
+  jwtPrivateKey: ""
+  jwtPublicKey: ""
+  stripeApiKey: ""
+  stripeWebhookSecret: ""
+  langfusePublicKey: ""
+  langfuseSecretKey: ""
+  smtpPassword: ""
+
+networkPolicy:
+  enabled: true
+  # Namespace the ingress controller runs in. Matched on the built-in
+  # kubernetes.io/metadata.name label, which every namespace carries.
+  ingressNamespace: "traefik"
+  # Extra egress rules appended verbatim (e.g. an external SMTP relay).
+  extraEgress: []
 
 monitoring:
   prometheus:

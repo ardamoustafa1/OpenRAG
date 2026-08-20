@@ -45,6 +45,7 @@ from prometheus_client import make_asgi_app
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
+from starlette.middleware.sessions import SessionMiddleware
 
 from app.api.health import router as health_router
 from app.api.v1.admin import router as admin_router
@@ -53,9 +54,12 @@ from app.api.v1.auth import router as auth_router
 from app.api.v1.billing import router as billing_router
 from app.api.v1.chat import router as chat_router
 from app.api.v1.documents import router as documents_router
+from app.api.v1.evaluation import router as evaluation_router
+from app.api.v1.integrations.slack import router as slack_router
 from app.api.v1.tenants import router as tenants_router
 from app.api.v1.users import router as users_router
 from app.api.v1.webhooks import router as webhooks_router
+from app.compliance.data_subject_rights import router as compliance_router
 
 # local imports
 from app.core.config import settings
@@ -138,6 +142,20 @@ app.add_middleware(SecurityHeadersMiddleware)
 # Tenant & Audit
 app.add_middleware(AuditMiddleware)
 app.add_middleware(TenantMiddleware)
+
+# Signed session cookie. Required by the OIDC login flow: Authlib stores the
+# OAuth `state` and OIDC `nonce` here between the redirect to the IdP and the
+# callback, which is what makes the callback resistant to CSRF and token
+# replay. Nothing else in the app reads the session — API auth stays bearer
+# tokens, so the cookie is short-lived and SameSite=Lax.
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=settings.SECRET_KEY,
+    session_cookie="openrag_oidc_session",
+    max_age=600,
+    same_site="lax",
+    https_only=settings.ENVIRONMENT != "development",
+)
 
 app.add_middleware(
     TrustedHostMiddleware,
@@ -238,4 +256,7 @@ app.include_router(tenants_router, prefix=settings.API_V1_STR)
 app.include_router(admin_router, prefix=settings.API_V1_STR)
 app.include_router(billing_router, prefix=settings.API_V1_STR)
 app.include_router(webhooks_router, prefix=settings.API_V1_STR)
+app.include_router(compliance_router, prefix=settings.API_V1_STR)
+app.include_router(evaluation_router, prefix=settings.API_V1_STR)
+app.include_router(slack_router, prefix=settings.API_V1_STR)
 app.include_router(health_router)

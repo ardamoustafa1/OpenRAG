@@ -17,7 +17,11 @@ class LoginRequest(BaseModel):
 
 
 class MFALoginRequest(BaseModel):
-    """Used when a user has MFA enabled — sends email, password AND TOTP code."""
+    """Used when a user has MFA enabled — sends email, password AND TOTP code.
+
+    `mfa_code` also accepts a single-use recovery code for users who have
+    lost access to their authenticator app.
+    """
 
     email: EmailStr
     password: str
@@ -31,9 +35,19 @@ class RefreshTokenRequest(BaseModel):
 class MFASetupResponse(BaseModel):
     secret: str
     provisioning_uri: str
+    # Shown exactly once. Only their hashes are persisted, so they cannot be
+    # recovered afterwards — the user must store them now.
+    recovery_codes: list[str] = []
 
 
 class MFAVerifyRequest(BaseModel):
+    code: str
+
+
+class MFADisableRequest(BaseModel):
+    """Disabling MFA requires re-proving both factors."""
+
+    password: str
     code: str
 
 

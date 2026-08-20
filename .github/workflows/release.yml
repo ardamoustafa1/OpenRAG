@@ -11,6 +11,7 @@ jobs:
     permissions:
       contents: write
       packages: write
+      id-token: write # required for keyless cosign signing via Sigstore/Fulcio
 
     steps:
       - uses: actions/checkout@v4
@@ -28,6 +29,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Install Syft (SBOM generator)
+        uses: anchore/sbom-action/download-syft@v0.17.0
+
       - name: Extract metadata (tags, labels) for Docker
         id: meta
         uses: docker/metadata-action@v5
@@ -41,6 +48,7 @@ jobs:
             type=semver,pattern={{major}}
 
       - name: Build and push Backend Image
+        id: build-backend
         uses: docker/build-push-action@v5
         with:
           context: ./backend
@@ -52,6 +60,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Build and push Frontend Image
+        id: build-frontend
         uses: docker/build-push-action@v5
         with:
           context: ./frontend
@@ -61,6 +70,52 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # ── Supply-chain security: SBOM + keyless signing ──────────────────
+      # Every released image gets a CycloneDX SBOM and a Sigstore signature,
+      # both anchored to the immutable digest (not the mutable tag) so they
+      # can't silently drift from what was actually built and scanned.
+      - name: Generate SBOM — Backend
+        uses: anchore/sbom-action@v0.17.0
+        with:
+          image: ghcr.io/${{ github.repository }}/backend@${{ steps.build-backend.outputs.digest }}
+          format: cyclonedx-json
+          output-file: sbom-backend.cdx.json
+
+      - name: Generate SBOM — Frontend
+        uses: anchore/sbom-action@v0.17.0
+        with:
+          image: ghcr.io/${{ github.repository }}/frontend@${{ steps.build-frontend.outputs.digest }}
+          format: cyclonedx-json
+          output-file: sbom-frontend.cdx.json
+
+      - name: Sign images and attest SBOMs (keyless, Sigstore)
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          set -euo pipefail
+          BACKEND_REF="ghcr.io/${{ github.repository }}/backend@${{ steps.build-backend.outputs.digest }}"
+          FRONTEND_REF="ghcr.io/${{ github.repository }}/frontend@${{ steps.build-frontend.outputs.digest }}"
+
+          cosign sign --yes "$BACKEND_REF"
+          cosign sign --yes "$FRONTEND_REF"
+
+          cosign attest --yes --type cyclonedx --predicate sbom-backend.cdx.json "$BACKEND_REF"
+          cosign attest --yes --type cyclonedx --predicate sbom-frontend.cdx.json "$FRONTEND_REF"
+
+      - name: Verify signatures round-trip
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          set -euo pipefail
+          cosign verify \
+            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "ghcr.io/${{ github.repository }}/backend@${{ steps.build-backend.outputs.digest }}"
+          cosign verify \
+            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "ghcr.io/${{ github.repository }}/frontend@${{ steps.build-frontend.outputs.digest }}"
 
       - name: Package Helm Chart
         run: |
@@ -72,13 +127,15 @@ jobs:
           # Only copy if it exists to avoid errors
           [ -d infra/onpremise ] && cp -r infra/onpremise/* onpremise-package/ || echo "No onpremise files to copy"
           zip -r ai-platform-onprem-${{ github.ref_name }}.zip onpremise-package/
-          sha256sum ai-platform-onprem-${{ github.ref_name }}.zip > checksum.txt
+          sha256sum ai-platform-onprem-${{ github.ref_name }}.zip sbom-backend.cdx.json sbom-frontend.cdx.json > checksum.txt
 
       - name: GitHub Release
         uses: softprops/action-gh-release@v1
         with:
           files: |
             ai-platform-onprem-${{ github.ref_name }}.zip
+            sbom-backend.cdx.json
+            sbom-frontend.cdx.json
             checksum.txt
           generate_release_notes: true
 

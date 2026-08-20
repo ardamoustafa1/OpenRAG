@@ -1,6 +1,6 @@
 import uuid
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -11,14 +11,17 @@ from app.main import app
 pytestmark = pytest.mark.asyncio
 
 
+@patch("app.api.v1.documents.quota_manager")
 @patch("app.api.v1.documents.process_document")
 async def test_upload_document(
-    mock_process, mock_db_session, mock_current_user, mock_current_tenant
+    mock_process, mock_quota, mock_db_session, mock_current_user, mock_current_tenant
 ):
     collection_id = uuid.uuid4()
     mock_db_session.execute.return_value.scalars.return_value.first.return_value = (
         SimpleNamespace(id=collection_id)
     )
+    mock_quota.check_quota = AsyncMock(return_value=None)
+    mock_quota.record_usage = AsyncMock(return_value=None)
 
     app.dependency_overrides[get_current_user] = lambda: mock_current_user
     app.dependency_overrides[get_db_session] = lambda: mock_db_session
@@ -45,5 +48,9 @@ async def test_upload_document(
 
         # Verify Celery task was called
         mock_process.delay.assert_called_once()
+        mock_quota.check_quota.assert_awaited_once_with(
+            str(mock_current_tenant.id), "documents", db=mock_db_session
+        )
+        mock_quota.record_usage.assert_awaited_once()
 
     app.dependency_overrides.clear()

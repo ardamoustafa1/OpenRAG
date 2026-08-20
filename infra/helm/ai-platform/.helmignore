@@ -1,0 +1,9 @@
+.DS_Store
+.git/
+.gitignore
+*.tmproj
+*.bak
+*.orig
+*~
+# Vendored subcharts are reproducible from Chart.lock via `helm dependency build`
+charts/*.tgz

@@ -25,9 +25,9 @@ spec:
           command: ["celery", "-A", "app.workers.celery_app", "beat", "--loglevel=info"]
           envFrom:
             - configMapRef:
-                name: {{ include "ai-platform.fullname" . }}-config
+                name: {{ include "ai-platform.configMapName" . }}
             - secretRef:
-                name: {{ include "ai-platform.fullname" . }}-secret
+                name: {{ include "ai-platform.secretName" . }}
           resources:
             {{- toYaml .Values.celery.beat.resources | nindent 12 }}
 {{- end }}

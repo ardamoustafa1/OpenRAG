@@ -24,6 +24,10 @@ class Conversation(BaseModel, SoftDeleteMixin):
     model_id: Mapped[str] = mapped_column(String(100), default="qwen2.5-72b")
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     message_count: Mapped[int] = mapped_column(Integer, default=0)
+    # Running LLM-generated summary of the messages that have aged out of the
+    # raw context window (see app.rag.conversation_memory). NULL until the
+    # conversation is long enough to need one.
+    summary: Mapped[str | None] = mapped_column(Text)
 
     # Relationships
     messages: Mapped[list["Message"]] = relationship(

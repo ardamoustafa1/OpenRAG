@@ -1,0 +1,15 @@
+dependencies:
+- name: postgresql
+  repository: https://charts.bitnami.com/bitnami
+  version: 12.12.10
+- name: redis
+  repository: https://charts.bitnami.com/bitnami
+  version: 18.19.4
+- name: qdrant
+  repository: https://qdrant.github.io/qdrant-helm
+  version: 0.7.6
+- name: minio
+  repository: https://charts.bitnami.com/bitnami
+  version: 12.13.2
+digest: sha256:83050a7f6ed2d82ff4a7dd36f6333c37d6b9e91c3a70350dfe2ff0cb8ac238a9
+generated: "2026-08-19T11:17:42.545383+03:00"

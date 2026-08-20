@@ -34,18 +34,79 @@ async def test_stream_chat():
 
         chunks = [chunk async for chunk in gen]
 
-        # Verify chunk structure
-        assert len(chunks) == 4
+        # Both tokens are under the flush threshold and have no sentence
+        # boundary, so they arrive buffered together as one token event.
+        assert len(chunks) == 3
         assert chunks[0].startswith("data: ")
-        assert json.loads(chunks[0][6:].strip())["content"] == "Hello"
-
-        assert chunks[1].startswith("data: ")
-        assert json.loads(chunks[1][6:].strip())["content"] == " World"
+        assert json.loads(chunks[0][6:].strip())["content"] == "Hello World"
 
         # Sources chunk
-        sources_payload = json.loads(chunks[2][6:].strip())
+        sources_payload = json.loads(chunks[1][6:].strip())
         assert sources_payload["type"] == "sources"
         assert sources_payload["sources"] == sources
 
         # Done chunk
-        assert chunks[3] == "data: [DONE]\n\n"
+        assert chunks[2] == "data: [DONE]\n\n"
+
+
+@pytest.mark.asyncio
+async def test_stream_chat_flushes_on_sentence_boundary():
+    service = GenerationService()
+
+    async def mock_generator():
+        yield "First sentence."
+        yield "Second sentence."
+
+    with patch("app.rag.generation.llm_client.astream_chat") as mock_stream:
+        mock_stream.return_value = mock_generator()
+
+        gen = service.stream_chat(
+            model="test-model",
+            messages=[{"role": "user", "content": "Hi"}],
+            context_string="",
+            tenant_settings={},
+            tenant_id="tenant1",
+            sources=[],
+        )
+        chunks = [chunk async for chunk in gen]
+
+        token_events = [
+            json.loads(c[6:].strip())
+            for c in chunks
+            if c.startswith("data: ") and '"type": "token"' in c
+        ]
+        # Each sentence ends with '.', so each flushes as its own event
+        assert [e["content"] for e in token_events] == [
+            "First sentence.",
+            "Second sentence.",
+        ]
+
+
+@pytest.mark.asyncio
+async def test_stream_chat_redacts_pii_in_output():
+    service = GenerationService()
+
+    async def mock_generator():
+        yield "Contact me at john.doe@example.com for details."
+
+    with patch("app.rag.generation.llm_client.astream_chat") as mock_stream:
+        mock_stream.return_value = mock_generator()
+
+        gen = service.stream_chat(
+            model="test-model",
+            messages=[{"role": "user", "content": "Hi"}],
+            context_string="",
+            tenant_settings={},
+            tenant_id="tenant1",
+            sources=[],
+        )
+        chunks = [chunk async for chunk in gen]
+
+        token_events = [
+            json.loads(c[6:].strip())
+            for c in chunks
+            if c.startswith("data: ") and '"type": "token"' in c
+        ]
+        full_text = "".join(e["content"] for e in token_events)
+        assert "john.doe@example.com" not in full_text
+        assert "REDACTED_EMAIL" in full_text

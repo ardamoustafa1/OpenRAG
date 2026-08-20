@@ -1,60 +1,32 @@
-name: Comprehensive Test Pipeline
+name: Scheduled RAG Evaluation
+
+# Backend unit/integration tests, frontend e2e, and SDK tests are already
+# covered by ci.yml (which installs from pyproject.toml, not a
+# backend/requirements.txt that doesn't exist in this repo — this workflow
+# used to duplicate that setup and fail on every run). The one thing ci.yml
+# doesn't do is run the RAG quality regression suite on a schedule, so
+# that's all this workflow does now.
 
 on:
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
+  schedule:
+    - cron: "0 3 * * *" # Daily at 03:00 UTC
+  workflow_dispatch: {}
 
 jobs:
-  backend-unit-tests:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-      - name: Set up Python
-        uses: actions/setup-python@v4
-        with:
-          python-version: '3.12'
-      - name: Install dependencies
-        run: pip install -r backend/requirements.txt pytest pytest-asyncio pytest-xdist
-      - name: Run Unit Tests
-        run: pytest backend/tests/unit/ -n 4 --cov=backend/app --cov-report=xml
-
-  backend-integration-tests:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-      - name: Set up Python
-        uses: actions/setup-python@v4
-        with:
-          python-version: '3.12'
-      - name: Install dependencies
-        run: pip install -r backend/requirements.txt pytest pytest-asyncio testcontainers
-      - name: Run Integration Tests
-        run: pytest backend/tests/integration/
-
-  frontend-e2e-tests:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-      - name: Use Node.js
-        uses: actions/setup-node@v3
-        with:
-          node-version: '20'
-      - name: Install dependencies
-        run: npm ci
-        working-directory: ./frontend
-      - name: Install Playwright Browsers
-        run: npx playwright install --with-deps
-        working-directory: ./frontend
-      - name: Run Playwright Tests
-        run: npx playwright test
-        working-directory: ./frontend
-
   rag-evaluation:
     runs-on: ubuntu-latest
-    if: github.event_name == 'schedule' # Only run on cron schedule
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[dev]"
+        working-directory: ./backend
       - name: Run RAG Evaluation
-        run: python backend/tests/rag_evaluation/evaluate_rag.py
+        run: python tests/rag_evaluation/evaluate_rag.py
+        working-directory: ./backend

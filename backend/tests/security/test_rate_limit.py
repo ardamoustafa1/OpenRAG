@@ -24,6 +24,6 @@ async def test_rate_limiting_enforcement(client: AsyncClient):
         if res.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
             break
 
-    assert (
-        status.HTTP_429_TOO_MANY_REQUESTS in responses
-    ), "Rate limiting did not trigger a 429 response."
+    assert status.HTTP_429_TOO_MANY_REQUESTS in responses, (
+        "Rate limiting did not trigger a 429 response."
+    )

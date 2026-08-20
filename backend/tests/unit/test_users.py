@@ -1,5 +1,5 @@
 import uuid
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -39,8 +39,13 @@ async def test_list_users(mock_db_session, mock_current_user, mock_current_tenan
         app.dependency_overrides.clear()
 
 
-async def test_create_user(mock_db_session, mock_current_user, mock_current_tenant):
+@patch("app.api.v1.users.quota_manager")
+async def test_create_user(
+    mock_quota, mock_db_session, mock_current_user, mock_current_tenant
+):
     mock_current_user.role = "tenant_admin"
+    mock_quota.check_quota = AsyncMock(return_value=None)
+    mock_quota.record_usage = AsyncMock(return_value=None)
     app.dependency_overrides[get_current_user] = lambda: mock_current_user
     app.dependency_overrides[get_db_session] = lambda: mock_db_session
     app.dependency_overrides[get_current_tenant] = lambda: mock_current_tenant

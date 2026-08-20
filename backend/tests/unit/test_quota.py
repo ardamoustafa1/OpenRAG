@@ -113,17 +113,19 @@ async def test_record_usage_and_warning_triggers():
 
     # 2. Crossing 80% threshold
     qm.redis.incrby.return_value = 80
-    with patch.object(qm, "check_quota", return_value=QuotaStatus(70, 100)), patch(
-        "app.workers.scheduled_tasks.trigger_quota_warning.delay"
-    ) as mock_delay:
+    with (
+        patch.object(qm, "check_quota", return_value=QuotaStatus(70, 100)),
+        patch("app.workers.scheduled_tasks.trigger_quota_warning.delay") as mock_delay,
+    ):
         await qm.record_usage("tenant-1", "tokens", 10)
         mock_delay.assert_called_once_with("tenant-1", "tokens", 80)
 
     # 3. Crossing 95% threshold
     qm.redis.incrby.return_value = 95
-    with patch.object(qm, "check_quota", return_value=QuotaStatus(85, 100)), patch(
-        "app.workers.scheduled_tasks.trigger_quota_warning.delay"
-    ) as mock_delay:
+    with (
+        patch.object(qm, "check_quota", return_value=QuotaStatus(85, 100)),
+        patch("app.workers.scheduled_tasks.trigger_quota_warning.delay") as mock_delay,
+    ):
         await qm.record_usage("tenant-1", "tokens", 10)
         mock_delay.assert_called_once_with("tenant-1", "tokens", 95)
 

@@ -1,3 +1,5 @@
+import uuid
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import AsyncGenerator
 
@@ -38,47 +40,75 @@ async_session_factory = async_sessionmaker(
 )
 
 
-async def get_db_session(request: Request) -> AsyncGenerator[AsyncSession, None]:
+async def set_tenant_context(
+    session: AsyncSession,
+    tenant_id: str | uuid.UUID,
+    user_id: str | uuid.UUID | None = None,
+) -> None:
+    """Bind this session's transaction to a tenant for Row-Level Security.
+
+    SECURITY: `tenant_id` MUST come from an authenticated principal (the
+    `users` row resolved from a verified JWT or API key) — never from a
+    client-supplied header. The RLS policies are fail-closed: if this is
+    never called, `app.current_tenant_id` is unset and tenant-scoped tables
+    return zero rows. That is the intended failure mode; do not "fix" a
+    missing-rows bug by setting the GUC from request input.
+
+    `SET LOCAL` scopes the setting to the current transaction, so it is
+    discarded on commit/rollback and cannot leak to the next request that
+    borrows the same pooled connection.
     """
-    FastAPI Dependency to yield a database session.
-    Automatically applies Row-Level Security (RLS) if tenant_id is found in the request.
+    await session.execute(
+        text("SELECT set_config('app.current_tenant_id', :tenant_id, true)"),
+        {"tenant_id": str(tenant_id)},
+    )
+    if user_id is not None:
+        # Used by audit-log triggers.
+        await session.execute(
+            text("SELECT set_config('app.current_user_id', :user_id, true)"),
+            {"user_id": str(user_id)},
+        )
 
-    In a real app, you would extract the tenant_id from the authenticated user's JWT
-    or an X-Tenant-ID header verified against their permissions.
+
+@asynccontextmanager
+async def tenant_session(
+    tenant_id: str | uuid.UUID, user_id: str | uuid.UUID | None = None
+) -> AsyncGenerator[AsyncSession, None]:
+    """Open a session already bound to `tenant_id` for RLS.
+
+    For code that runs outside the HTTP request cycle (Celery tasks,
+    background jobs, scheduled work) where there is no `get_current_user` to
+    establish the tenant context. Because the RLS policies are fail-closed,
+    a background session opened WITHOUT this helper sees zero rows in every
+    tenant-scoped table.
+
+    `tenant_id` must be a tenant the job was legitimately dispatched for —
+    it is trusted exactly as much as whatever enqueued the job.
     """
-    # Placeholder: Extract tenant_id from request.state or headers
-    # e.g., tenant_id = request.state.user.tenant_id
-    tenant_id = getattr(request.state, "tenant_id", None)
-
-    # Or for testing, check a header directly
-    if not tenant_id:
-        tenant_id = request.headers.get("X-Tenant-ID")
-
     async with async_session_factory() as session:
-        if tenant_id:
-            # Set the tenant_id for RLS within this session transaction
-            await session.execute(
-                text("SET LOCAL app.current_tenant_id = :tenant_id"),
-                {"tenant_id": str(tenant_id)},
-            )
-
-            # Optional: Set user_id for Audit Log triggers
-            user_id = getattr(request.state, "user_id", None) or request.headers.get(
-                "X-User-ID"
-            )
-            if user_id:
-                await session.execute(
-                    text("SET LOCAL app.current_user_id = :user_id"),
-                    {"user_id": str(user_id)},
-                )
-
+        await set_tenant_context(session, tenant_id, user_id)
         try:
             yield session
             await session.commit()
         except Exception:
             await session.rollback()
             raise
-        finally:
-            # Session is closed, connections returned to pool.
-            # Using SET LOCAL ensures variables are cleared when the transaction ends.
-            pass
+
+
+async def get_db_session(request: Request) -> AsyncGenerator[AsyncSession, None]:
+    """
+    FastAPI dependency yielding a database session.
+
+    The session starts with NO tenant context. `get_current_user` calls
+    `set_tenant_context()` on this same (dependency-cached) session once it
+    has authenticated the caller, using the tenant from the user's own row.
+    Unauthenticated routes therefore run with RLS fully closed rather than
+    with a tenant the client asked for.
+    """
+    async with async_session_factory() as session:
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise

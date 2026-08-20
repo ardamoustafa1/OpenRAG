@@ -3,6 +3,7 @@ import asyncio
 import structlog
 from sqlalchemy import select
 
+from app.compliance.data_retention import enforce_retention_policies
 from app.core.db import async_session_factory
 from app.models.tenant import Tenant
 from app.services.notification import notification_service
@@ -59,3 +60,9 @@ def send_usage_summary_emails_task() -> None:
 def trigger_quota_warning(tenant_id: str, resource_type: str, percentage: int) -> None:
     logger.info("Triggering quota warning", tenant_id=tenant_id, percentage=percentage)
     asyncio.run(_trigger_quota_warning(tenant_id, resource_type, percentage))
+
+
+@celery_app.task(name="app.workers.scheduled_tasks.enforce_retention_policies_task")  # type: ignore[untyped-decorator]
+def enforce_retention_policies_task() -> None:
+    logger.info("Triggering data retention policies task")
+    asyncio.run(enforce_retention_policies())

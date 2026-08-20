@@ -3,7 +3,7 @@ import hashlib
 from typing import TYPE_CHECKING, Any
 
 import structlog
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, MultiFernet
 from redis.asyncio import Redis as _Redis
 from sqlalchemy import String, TypeDecorator
 
@@ -16,12 +16,39 @@ if TYPE_CHECKING:
 else:
     RedisClient = _Redis
 
-# We derive a 32-url-safe-base64 key from settings.SECRET_KEY for Fernet
-# If SECRET_KEY is changed, old data will be unreadable unless key rotation is implemented.
-_fernet_key = base64.urlsafe_b64encode(
-    hashlib.sha256(settings.SECRET_KEY.encode()).digest()
-)
-_fernet = Fernet(_fernet_key)
+
+def _derive_fernet_key(secret: str) -> bytes:
+    """Derive a 32-byte url-safe-base64 Fernet key from an arbitrary-length secret."""
+    return base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest())
+
+
+# MultiFernet always ENCRYPTS with the first key, but DECRYPTS by trying each
+# key in order. Keying it off ENCRYPTION_KEY + ENCRYPTION_KEY_PREVIOUS means
+# rotating the encryption key doesn't strand previously-encrypted database
+# columns — they stay readable until an operator re-encrypts them under the
+# new key and drops ENCRYPTION_KEY_PREVIOUS.
+#
+# NOTE: this is deliberately NOT derived from SECRET_KEY. SECRET_KEY signs
+# JWTs; conflating the two means a JWT key rotation silently re-keys every
+# encrypted column, and a leak of either secret compromises both.
+def _build_fernet() -> MultiFernet:
+    keys = [Fernet(_derive_fernet_key(settings.ENCRYPTION_KEY))]
+    if settings.ENCRYPTION_KEY_PREVIOUS:
+        keys.append(Fernet(_derive_fernet_key(settings.ENCRYPTION_KEY_PREVIOUS)))
+    return MultiFernet(keys)
+
+
+_fernet = _build_fernet()
+
+
+def reload_fernet() -> None:
+    """Rebuild the Fernet chain from the current settings.
+
+    Used by tests and by secret-rotation flows that mutate
+    ENCRYPTION_KEY/ENCRYPTION_KEY_PREVIOUS after import time.
+    """
+    global _fernet
+    _fernet = _build_fernet()
 
 
 class EncryptedString(TypeDecorator[Any]):

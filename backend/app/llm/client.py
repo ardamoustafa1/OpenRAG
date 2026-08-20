@@ -1,5 +1,6 @@
 from typing import Any, AsyncGenerator
 
+import httpx
 import litellm
 import structlog
 from litellm import acompletion, aembedding
@@ -31,7 +32,7 @@ class LLMClient:
         messages: list[dict[str, Any]],
         tenant_id: str,
         user_id: str | None = None,
-        **kwargs: Any
+        **kwargs: Any,
     ) -> AsyncGenerator[str, None]:
         """Stream chat responses. Injects Langfuse metadata."""
         metadata = {"tenant_id": tenant_id, "user_id": user_id}
@@ -53,7 +54,7 @@ class LLMClient:
         messages: list[dict[str, Any]],
         tenant_id: str,
         user_id: str | None = None,
-        **kwargs: Any
+        **kwargs: Any,
     ) -> Any:
         """Standard chat completion request."""
         metadata = {"tenant_id": tenant_id, "user_id": user_id}
@@ -92,10 +93,35 @@ class LLMClient:
             logger.error("LLM Batch Embedding failed", error=str(e), model=model)
             raise
 
-    async def alist_models(self) -> list[dict[str, Any]]:
-        """List available models from the proxy (pseudo-implementation)."""
-        # Typically, you'd GET /v1/models from the proxy via httpx
-        return [{"id": "llama3.3-70b"}, {"id": "qwen2.5-72b"}, {"id": "phi-4-mini"}]
+    async def alist_models(self, timeout: float = 10.0) -> list[dict[str, Any]]:
+        """
+        List the models the LiteLLM proxy actually serves.
+
+        Issues ``GET {LITELLM_PROXY_URL}/v1/models`` and returns the OpenAI-style
+        ``data`` array verbatim. Raises on transport errors, non-2xx responses,
+        or an unparseable body — an unreachable proxy is a real failure and must
+        surface as one rather than as a hardcoded model list.
+        """
+        url = f"{LITELLM_PROXY_URL.rstrip('/')}/v1/models"
+        headers = {}
+        if litellm.api_key:
+            headers["Authorization"] = f"Bearer {litellm.api_key}"
+
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.get(url, headers=headers)
+                response.raise_for_status()
+                body = response.json()
+        except Exception as e:
+            logger.error("Failed to list models from LiteLLM proxy", error=str(e))
+            raise
+
+        data = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(data, list):
+            logger.error("Unexpected /v1/models response shape from proxy")
+            raise ValueError("LiteLLM proxy returned an unexpected /v1/models payload")
+
+        return [entry for entry in data if isinstance(entry, dict)]
 
 
 llm_client = LLMClient()

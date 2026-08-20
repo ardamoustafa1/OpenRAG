@@ -1,6 +1,10 @@
+import asyncio
+import threading
 from typing import Any, Dict, List
 
 import structlog
+
+from app.core.config import settings
 
 try:
     from sentence_transformers import CrossEncoder
@@ -14,28 +18,54 @@ class RerankerService:
     """
     Cross-Encoder Re-Ranking using sentence-transformers.
     Evaluates the relevance of each retrieved chunk against the query.
+
+    The model is loaded lazily on first use (keeps app startup and test runs
+    fast) and inference is offloaded to a worker thread via `arerank` so the
+    CPU/GPU-bound forward pass never blocks the event loop.
     """
 
     def __init__(
         self,
-        model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
-        min_score: float = 0.3,
+        model_name: str | None = None,
+        min_score: float | None = None,
     ):
-        self.model_name = model_name
-        self.min_score = min_score
-        self.model = None
+        self.model_name = model_name or settings.RERANKER_MODEL
+        self.min_score = (
+            min_score if min_score is not None else settings.RERANKER_MIN_SCORE
+        )
+        self.model: Any = None
+        self._load_attempted = False
+        self._load_lock = threading.Lock()
 
-        if CrossEncoder:
+    def _ensure_model(self) -> None:
+        """Load the cross-encoder once, on first use, thread-safely."""
+        if self._load_attempted:
+            return
+        with self._load_lock:
+            if self._load_attempted:
+                return
+            self._load_attempted = True
+            if CrossEncoder is None:
+                logger.warning(
+                    "sentence-transformers not installed. Reranking will be disabled."
+                )
+                return
             try:
-                logger.info("Loading Cross-Encoder model...", model_name=model_name)
+                logger.info(
+                    "Loading Cross-Encoder model...", model_name=self.model_name
+                )
                 # Loads to GPU if available, else CPU
                 self.model = CrossEncoder(self.model_name, max_length=512)
             except Exception as e:
                 logger.error("Failed to load Cross-Encoder model", error=str(e))
-        else:
-            logger.warning(
-                "sentence-transformers not installed. Reranking will be disabled."
-            )
+
+    async def arerank(
+        self, query: str, retrieved_chunks: List[Dict[str, Any]], top_k: int = 10
+    ) -> List[Dict[str, Any]]:
+        """Async reranking — runs the blocking forward pass in a worker thread."""
+        if not retrieved_chunks:
+            return []
+        return await asyncio.to_thread(self.rerank, query, retrieved_chunks, top_k)
 
     def rerank(
         self, query: str, retrieved_chunks: List[Dict[str, Any]], top_k: int = 10
@@ -43,6 +73,7 @@ class RerankerService:
         """
         Reranks the retrieved chunks and filters out those below min_score.
         """
+        self._ensure_model()
         if not self.model or not retrieved_chunks:
             # If no model is loaded, just return the top_k from the RRF list
             return retrieved_chunks[:top_k]
@@ -54,7 +85,7 @@ class RerankerService:
             ]
 
             # Predict scores in batch
-            scores = self.model.predict(pairs)
+            scores = self.model.predict(pairs, batch_size=32)
 
             # Combine scores with chunks
             scored_chunks = []

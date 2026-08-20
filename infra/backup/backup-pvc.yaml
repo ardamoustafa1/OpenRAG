@@ -1,0 +1,29 @@
+# Staging volume for logical PostgreSQL dumps.
+#
+# The CronJob in postgres-cronjob.yaml writes pg_dump output here, uploads it to
+# object storage, and then prunes local copies. The PVC only needs to hold a few
+# days of dumps, not the full retention window — retention lives in the bucket.
+#
+# Sized for ~7 daily dumps of a 10-20 GB database in custom (compressed) format.
+# Grow it with `kubectl patch pvc backup-pvc -n ai-platform` if
+# `kubectl logs job/postgres-backup-...` starts reporting "No space left".
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: backup-pvc
+  namespace: ai-platform
+  labels:
+    app.kubernetes.io/name: postgres-backup
+    app.kubernetes.io/component: backup
+  annotations:
+    # Never garbage-collect the staging volume along with the release.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 100Gi
+  # Leave storageClassName unset to use the cluster default, or pin it to the
+  # same class the platform uses (see global.storageClass in the Helm values).
+  # storageClassName: standard

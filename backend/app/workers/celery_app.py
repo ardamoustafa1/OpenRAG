@@ -32,4 +32,8 @@ celery_app.conf.beat_schedule = {
         "task": "app.workers.scheduled_tasks.send_usage_summary_emails_task",
         "schedule": crontab(0, 8, "*"),
     },
+    "enforce-data-retention-policies-daily": {
+        "task": "app.workers.scheduled_tasks.enforce_retention_policies_task",
+        "schedule": crontab(0, 3, "*"),
+    },
 }

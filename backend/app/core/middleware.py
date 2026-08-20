@@ -64,17 +64,23 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 class TenantMiddleware(BaseHTTPMiddleware):
     """
-    Middleware to extract the tenant ID from a custom header (e.g., X-Tenant-ID)
-    or from the host/subdomain.
-    We set it in request.state so dependencies can easily read it.
+    Records the tenant the CLIENT claims to be acting as, from the X-Tenant-ID
+    header (or, later, the host/subdomain).
+
+    SECURITY: this value is attacker-controlled and is therefore stored as
+    `request.state.requested_tenant_id` — a *request*, not a fact. It must
+    never be used to scope a query or to set the `app.current_tenant_id`
+    Postgres GUC that RLS depends on. `get_current_user` is the only place
+    allowed to populate `request.state.tenant_id`, and it does so from the
+    authenticated user's own row after checking it against this header.
     """
 
     async def dispatch(
         self, request: Request, call_next: Callable[[Request], Any]
     ) -> Response:
-        tenant_id = request.headers.get("X-Tenant-ID")
-        # Alternative: extract from host like request.client.host
-        request.state.tenant_id = tenant_id
+        request.state.requested_tenant_id = request.headers.get("X-Tenant-ID")
+        # Deliberately left unset until authentication resolves it.
+        request.state.tenant_id = None
 
         response = await call_next(request)
         return response  # type: ignore[no-any-return]

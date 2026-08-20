@@ -1,0 +1,23 @@
+{{- if and .Values.vllm.enabled .Values.vllm.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "ai-platform.fullname" . }}-vllm-pvc
+  labels:
+    {{- include "ai-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/component: vllm
+  {{- if .Values.vllm.persistence.keepOnDelete }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+spec:
+  accessModes:
+    {{- toYaml .Values.vllm.persistence.accessModes | nindent 4 }}
+  resources:
+    requests:
+      storage: {{ .Values.vllm.persistence.size | quote }}
+  {{- $sc := .Values.vllm.persistence.storageClass | default .Values.global.storageClass }}
+  {{- if $sc }}
+  storageClassName: {{ $sc | quote }}
+  {{- end }}
+{{- end }}

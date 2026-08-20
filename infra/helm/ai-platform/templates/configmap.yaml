@@ -1,11 +1,14 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "ai-platform.fullname" . }}-config
+  name: {{ include "ai-platform.configMapName" . }}
   labels:
     {{- include "ai-platform.labels" . | nindent 4 }}
 data:
   ENVIRONMENT: "production"
+  # HS256 is rejected by the backend when ENVIRONMENT=production — pair this
+  # with secrets.jwtPrivateKey / secrets.jwtPublicKey.
+  ALGORITHM: {{ .Values.secrets.jwtAlgorithm | default "RS256" | quote }}
   # Service URLs - Using internal Kubernetes DNS names
   {{- if .Values.qdrant.enabled }}
   QDRANT_HOST: "{{ .Release.Name }}-qdrant"

@@ -5,12 +5,10 @@ from typing import Any
 
 import httpx
 import structlog
-from celery import Celery
+
+from app.workers.celery_app import celery_app
 
 logger = structlog.get_logger()
-
-# Mock Celery App
-celery_app = Celery("webhook_worker", broker="redis://localhost:6379/0")
 
 
 def generate_signature(secret: str, payload: dict[str, Any]) -> str:
@@ -21,19 +19,20 @@ def generate_signature(secret: str, payload: dict[str, Any]) -> str:
 
 @celery_app.task(bind=True, max_retries=5, retry_backoff=True, retry_backoff_max=600)  # type: ignore[untyped-decorator]
 def send_webhook(
-    self: Any, webhook_id: str, event_type: str, payload: dict[str, Any]
+    self: Any,
+    webhook_id: str,
+    event_type: str,
+    payload: dict[str, Any],
+    url: str,
+    secret: str,
 ) -> str:
     """
     Delivers a webhook payload with exponential backoff on 5xx errors.
     Signs the payload using HMAC-SHA256 for verification by the receiver.
     """
-    # In a real app, query DB for webhook URL and Secret
-    mock_url = "https://example.com/webhook-receiver"
-    mock_secret = "whsec_supersecret_key"
-
     full_payload = {"event": event_type, "data": payload}
 
-    signature = generate_signature(mock_secret, full_payload)
+    signature = generate_signature(secret, full_payload)
     headers = {
         "Content-Type": "application/json",
         "X-Platform-Signature": signature,
@@ -41,9 +40,7 @@ def send_webhook(
     }
 
     try:
-        response = httpx.post(
-            mock_url, json=full_payload, headers=headers, timeout=10.0
-        )
+        response = httpx.post(url, json=full_payload, headers=headers, timeout=10.0)
 
         if 200 <= response.status_code < 300:
             logger.info(

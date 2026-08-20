@@ -30,6 +30,11 @@ class User(BaseModel, SoftDeleteMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     mfa_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     mfa_secret: Mapped[str | None] = mapped_column(EncryptedString(255))
+    # Single-use MFA recovery codes, stored as a list of
+    # {"hash": <sha256 of the code>, "used_at": <iso8601 or null>}.
+    # Only hashes are persisted — the plaintext codes are shown to the user
+    # exactly once, at setup time.
+    mfa_recovery_codes: Mapped[list[Any] | None] = mapped_column(JSONB, default=None)
 
     # Relationships
     tenant: Mapped["Tenant"] = relationship("Tenant", back_populates="users")

@@ -3,7 +3,6 @@ import json
 import uuid
 from typing import Any
 
-import jwt
 import structlog
 from fastapi import (
     APIRouter,
@@ -20,10 +19,14 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.core.db import get_db_session
-from app.core.dependencies import get_current_tenant, get_current_user, get_redis
+from app.core.dependencies import (
+    get_current_tenant,
+    get_redis,
+    require_api_key_permission,
+)
 from app.core.rate_limit import limiter
+from app.core.security import decode_token_with_rotation
 
 # Use explicit class names to prevent ambiguity
 from app.models.document import Document, DocumentCollection
@@ -31,6 +34,7 @@ from app.models.tenant import Tenant
 from app.models.types import RedisClient
 from app.models.user import User
 from app.rag.vector_store import vector_store
+from app.services.quota_manager import quota_manager
 from app.services.storage import storage_service
 from app.workers.ingestion_tasks import process_document
 
@@ -123,7 +127,7 @@ async def upload_document(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db_session),
     tenant: Tenant = Depends(get_current_tenant),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_api_key_permission("documents:write")),
 ) -> dict[str, Any]:
     """Uploads a file, saves to MinIO, and queues the Celery ingestion task."""
 
@@ -149,6 +153,10 @@ async def upload_document(
     col = (await db.execute(stmt)).scalars().first()
     if not col:
         raise HTTPException(status_code=404, detail="Collection not found")
+
+    # Enforce the tenant's document quota before doing any upload work.
+    # Raises HTTPException(429) if the plan limit is already reached.
+    await quota_manager.check_quota(str(tenant.id), "documents", db=db)
 
     # Read with size limit
     file_bytes = b""
@@ -195,6 +203,13 @@ async def upload_document(
         file.content_type or "application/octet-stream",
     )
 
+    # 6. Record usage against the tenant's document quota (already gated by
+    # the check_quota call above; this must never fail the request now that
+    # the document is created and queued)
+    await quota_manager.record_usage(
+        str(tenant.id), "documents", 1, enforce=False, db=db
+    )
+
     return {
         "message": "Document uploaded and processing started",
         "document_id": doc_id,
@@ -219,10 +234,29 @@ async def delete_document(
     await vector_store.delete_by_document(
         str(tenant.id), str(collection_id), str(document_id)
     )
+    # Also drop any visual (ColPali) page vectors — a no-op when multimodal
+    # indexing isn't in use, since the companion collection never existed.
+    await vector_store.delete_pages_by_document(
+        str(tenant.id), str(collection_id), str(document_id)
+    )
 
     # Delete from DB
     await db.delete(doc)
     await db.commit()
+
+    # Rebuild the sparse index and drop cached retrieval results so the
+    # deleted document stops surfacing in hybrid search immediately
+    from app.rag.semantic_cache import semantic_cache
+    from app.workers.ingestion_tasks import build_bm25_index
+
+    build_bm25_index.delay(str(tenant.id), str(collection_id))
+    await semantic_cache.invalidate(
+        vector_store._collection_name(str(tenant.id), str(collection_id))
+    )
+
+    # Free up the tenant's document quota slot
+    await quota_manager.release_usage(str(tenant.id), "documents", 1)
+
     return {"message": "Document deleted"}
 
 
@@ -284,9 +318,7 @@ async def document_progress_ws(
         return
 
     try:
-        payload = jwt.decode(
-            token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM]
-        )
+        payload = decode_token_with_rotation(token)
         user_id = payload.get("sub")
         if not user_id:
             raise ValueError("Missing sub claim")

@@ -18,7 +18,12 @@ datasources:
     database: langfuse
     user: langfuse
     secureJsonData:
-      password: ${LANGFUSE_DB_PASSWORD}
+      # Grafana provisioning does NOT expand shell-style ${VAR}; the only
+      # supported form is $__env{VAR} (and $__file{}). The plain ${VAR} form
+      # was being stored verbatim as the password.
+      # Requires LANGFUSE_DB_PASSWORD in the grafana container's environment
+      # (wired up in docker-compose.yml).
+      password: $__env{LANGFUSE_DB_PASSWORD}
     jsonData:
       sslmode: disable
     access: proxy

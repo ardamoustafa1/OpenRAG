@@ -1,6 +1,7 @@
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from testcontainers.core.container import DockerContainer
 from testcontainers.postgres import PostgresContainer
@@ -10,6 +11,7 @@ from app.core.config import settings
 from app.core.db import get_db_session
 from app.main import app
 from app.models.base import BaseModel
+from app.services.quota_manager import quota_manager
 
 
 @pytest.fixture(scope="session")
@@ -36,6 +38,7 @@ def override_settings(postgres_container, redis_container, qdrant_container):
         "postgresql+psycopg2", "postgresql+asyncpg"
     )
     settings.REDIS_URL = f"redis://{redis_container.get_container_host_ip()}:{redis_container.get_exposed_port(6379)}/0"
+    quota_manager.redis = Redis.from_url(settings.REDIS_URL, decode_responses=True)
     settings.QDRANT_HOST = qdrant_container.get_container_host_ip()
     settings.QDRANT_PORT = int(qdrant_container.get_exposed_port(6333))
     settings.SECRET_KEY = "test_super_secret_key"

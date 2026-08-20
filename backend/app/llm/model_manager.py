@@ -13,21 +13,54 @@ class ModelManager:
     """
 
     def is_model_allowed(self, tenant: Tenant, model_name: str) -> bool:
-        """Check if the tenant's settings allowlist permits the requested model."""
-        allowed_models = tenant.settings.get("allowed_models", [])
-        if not allowed_models:
-            # If empty, assume all are allowed, or enforce strict. Let's assume strict.
-            # But for testing we return True.
+        """
+        Check whether the tenant's model allowlist permits ``model_name``.
+
+        The two "empty" cases are deliberately distinguished, because they mean
+        different things:
+
+        * ``allowed_models`` **absent** — no allowlist has been configured for
+          this tenant, so no restriction applies and every model the proxy
+          serves is permitted. This is the state every tenant created by
+          ``TenantProvisioner`` starts in, so treating it as deny-all would
+          lock out all existing tenants.
+        * ``allowed_models`` **present but empty** (``[]``) — an administrator
+          explicitly configured an allowlist containing nothing, which means
+          *no model is permitted*. This is enforced strictly.
+
+        A non-list value is treated as a misconfiguration and denied, so a
+        malformed setting fails closed rather than silently allowing everything.
+        """
+        settings = tenant.settings or {}
+        if "allowed_models" not in settings:
             return True
+
+        allowed_models = settings["allowed_models"]
+        if not isinstance(allowed_models, (list, tuple, set)):
+            logger.warning(
+                "Tenant allowed_models is not a list — denying model access",
+                tenant_id=str(tenant.id),
+                model=model_name,
+            )
+            return False
+
+        # Explicitly configured allowlist (possibly empty) — strict membership.
         return model_name in allowed_models
 
-    def check_quota(self, tenant: Tenant, requested_tokens: int) -> bool:
+    async def check_quota(self, tenant: Tenant, requested_tokens: int) -> bool:
         """
-        Check if the tenant has enough token quota remaining for the day/month.
-        In a real app, this would query the DB or Redis for current usage.
+        Check if the tenant has enough token quota remaining for the month.
+        Delegates to quota_manager (Redis-backed atomic counters, validated
+        against the tenant's billing plan) rather than tracking a second,
+        divergent source of truth. Raises HTTPException(429) via
+        quota_manager if the tenant has already exceeded their limit.
         """
-        # Placeholder
-        return True
+        from app.services.quota_manager import quota_manager
+
+        status = await quota_manager.check_quota(str(tenant.id), "tokens")
+        if status.limit == -1:
+            return True
+        return (status.used + requested_tokens) <= status.limit
 
     async def preload_ollama_model(self, model_name: str) -> None:
         """

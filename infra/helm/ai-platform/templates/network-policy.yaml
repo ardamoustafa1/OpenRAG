@@ -1,44 +1,53 @@
+{{- if .Values.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: default-deny-and-allow-api
-  namespace: rag-platform
+  name: {{ include "ai-platform.fullname" . }}-backend
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ai-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
 spec:
   podSelector:
     matchLabels:
-      app: OpenRAG-api
+      {{- include "ai-platform.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: backend
   policyTypes:
-  - Ingress
-  - Egress
+    - Ingress
+    - Egress
   ingress:
-  - from:
-    - namespaceSelector:
-        matchLabels:
-          name: traefik
-    ports:
-    - protocol: TCP
-      port: 8000
+    # Ingress controller (Traefik) -> backend
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace }}
+      ports:
+        - protocol: TCP
+          port: 8000
+    # Prometheus scraping (same namespace)
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8000
   egress:
-  - to:
-    - podSelector:
-        matchLabels:
-          app: postgres
-    - podSelector:
-        matchLabels:
-          app: redis
-    - podSelector:
-        matchLabels:
-          app: qdrant
-    - podSelector:
-        matchLabels:
-          app: ollama
-  - to:
-    - namespaceSelector:
-        matchLabels:
-          name: kube-system
-      podSelector:
-        matchLabels:
-          k8s-app: kube-dns
-    ports:
-    - protocol: UDP
-      port: 53
+    # In-namespace data plane: postgresql, redis, qdrant, minio, vllm, ollama
+    - to:
+        - podSelector: {}
+    # Cluster DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+  {{- with .Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

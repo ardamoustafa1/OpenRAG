@@ -1,17 +1,22 @@
+"""LLM-specific Prometheus metrics.
+
+``llm_tokens_total`` and ``gpu_memory_used_bytes`` are also declared in
+:mod:`app.core.metrics`. Prometheus' default registry rejects duplicate
+timeseries, so importing both modules in one process used to raise
+``ValueError: Duplicated timeseries in CollectorRegistry``. They are re-exported
+from the core module here instead of being redeclared, so both import paths
+resolve to the same collector and either module can be imported safely.
+"""
+
 from prometheus_client import Counter, Gauge, Histogram
+
+from app.core.metrics import gpu_memory_used_bytes, llm_tokens_total
 
 # LLM Latency Histogram
 llm_request_duration_seconds = Histogram(
     "llm_request_duration_seconds",
     "Duration of LLM requests in seconds",
     labelnames=["model", "tenant_id"],
-)
-
-# Token Counters
-llm_tokens_total = Counter(
-    "llm_tokens_total",
-    "Total number of tokens processed",
-    labelnames=["model", "tenant_id", "type"],  # type = prompt or completion
 )
 
 # Error Counters
@@ -26,7 +31,10 @@ llm_queue_depth = Gauge(
     labelnames=["model"],
 )
 
-# GPU Memory Gauge (Pseudo implementation - requires external exporter for real data)
-gpu_memory_used_bytes = Gauge(
-    "gpu_memory_used_bytes", "GPU memory currently used in bytes", labelnames=["device"]
-)
+__all__ = [
+    "llm_request_duration_seconds",
+    "llm_tokens_total",
+    "llm_errors_total",
+    "llm_queue_depth",
+    "gpu_memory_used_bytes",
+]

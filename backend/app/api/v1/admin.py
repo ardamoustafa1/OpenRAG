@@ -5,7 +5,11 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db_session
-from app.core.dependencies import get_current_tenant, get_current_user, get_redis
+from app.core.dependencies import (
+    get_current_tenant,
+    get_redis,
+    require_api_key_permission,
+)
 from app.models.chat import Conversation
 from app.models.document import Document
 from app.models.tenant import Tenant
@@ -16,7 +20,9 @@ from app.services.quota_manager import quota_manager
 router = APIRouter(tags=["Tenant Admin"])
 
 
-def verify_tenant_admin(user: User = Depends(get_current_user)) -> User:
+def verify_tenant_admin(
+    user: User = Depends(require_api_key_permission("admin")),
+) -> User:
     if user.role not in ["super_admin", "tenant_admin"]:
         raise HTTPException(status_code=403, detail="Tenant Admin privileges required")
     return user
