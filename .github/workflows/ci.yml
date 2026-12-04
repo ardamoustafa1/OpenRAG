@@ -40,7 +40,7 @@ jobs:
         working-directory: ./backend
 
       - name: Upload Coverage to Codecov
-        uses: codecov/codecov-action@v4
+        uses: codecov/codecov-action@v7
         with:
           file: ./backend/coverage.xml
           flags: backend-unit
